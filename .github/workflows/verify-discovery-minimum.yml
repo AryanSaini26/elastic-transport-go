@@ -1,0 +1,43 @@
+name: verify-discovery-minimum
+on:
+  push:
+    branches: [verify-discovery-minimum]
+permissions:
+  contents: read
+jobs:
+  minimum:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.21.x"
+          cache: false
+      - name: minimum
+        shell: bash
+        run: |
+          export GOTOOLCHAIN=local
+          go test -race ./...
+          go vet ./...
+  baseline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.21.x"
+          cache: false
+      - name: baseline
+        shell: bash
+        run: |
+          git restore --source=HEAD~2 elastictransport/{discovery,discovery_internal_test,elastictransport}.go
+          set -o pipefail
+          if go test -race ./elastictransport -run '^TestCloseConcurrent$' -count=100 | tee /tmp/base; then echo 'Did not reproduce'; else grep -F 'connection pool is closed' /tmp/base; fi
