@@ -1,0 +1,110 @@
+name: verify-discovery-order
+on:
+  push:
+    branches: [verify-discovery-order]
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+          cache: false
+      - name: tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --check HEAD~2 HEAD~1
+          gofmt -d elastictransport/{discovery,discovery_internal_test,elastictransport}.go
+          git restore --source=HEAD~2 elastictransport/{discovery,elastictransport}.go
+          if go test -race -v -run '^TestDiscoverNodesContextOutOfOrder$' ./elastictransport | tee /tmp/base; then exit 1; fi
+          test "$(grep -c 'pool after overlapping discoveries:' /tmp/base)" = 2
+          git restore elastictransport/{discovery,elastictransport}.go
+          go test -race -v -count=50 -run '^TestDiscoverNodesContextOutOfOrder$' ./elastictransport
+          go test -race ./...
+          go test ./...
+          go vet ./...
+  benchmarks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+          cache: false
+      - name: benchmarks
+        shell: bash
+        run: |
+          git worktree add --detach /tmp/upstream HEAD~2
+          (cd /tmp/upstream && go test -run '^$' -bench=. ./...)
+          go test -run '^$' -bench=. ./...
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+          cache: false
+      - name: integration
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker network create elasticsearch
+          docker run --name es1 --rm --network elasticsearch -d -e ES_JAVA_OPTS="-Xms1g -Xmx1g" -p 127.0.0.1:9200:9200 --env "xpack.security.enabled=false" --env "discovery.type=single-node" docker.elastic.co/elasticsearch/elasticsearch:master-SNAPSHOT
+          trap 'docker logs es1 2>&1 | tail -15' ERR
+          curl -fsS --retry 60 --retry-delay 2 --retry-all-errors "http://localhost:9200/_cluster/health?wait_for_nodes=1&wait_for_status=yellow&timeout=60s"
+          go test -v -race --tags=integration ./...
+  multinode:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+          cache: false
+      - name: multinode
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker network create elasticsearch
+          docker run --name es1 --rm --network elasticsearch -d -e ES_JAVA_OPTS="-Xms1g -Xmx1g" -p 127.0.0.1:9200:9200 --env "node.name=es1" --env "xpack.security.enabled=false" --env "cluster.initial_master_nodes=es1" --env "discovery.seed_hosts=es1" docker.elastic.co/elasticsearch/elasticsearch:master-SNAPSHOT
+          docker run --name es2 --rm --network elasticsearch -d -e ES_JAVA_OPTS="-Xms1g -Xmx1g" -p 127.0.0.1:9201:9200 --env "node.name=es2" --env "xpack.security.enabled=false" --env "cluster.initial_master_nodes=es1" --env "discovery.seed_hosts=es1" docker.elastic.co/elasticsearch/elasticsearch:master-SNAPSHOT
+          trap 'docker logs es1 2>&1 | tail -15' ERR
+          curl -fsS --retry 60 --retry-delay 2 --retry-all-errors "http://localhost:9200/_cluster/health?wait_for_nodes=2&wait_for_status=yellow&timeout=60s"
+          go test -v -race --tags=integration,multinode ./...
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+          cache: false
+      - name: lint
+        shell: bash
+        run: |
+          go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 run --new-from-rev=HEAD~2 --timeout=10m ./...
